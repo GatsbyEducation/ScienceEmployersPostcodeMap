@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Science Employer Postcode Searcher — Science Field Filter</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
+
+<style>
+  :root { --panel-w: 460px; }
+  * { box-sizing: border-box; }
+  html,body{height:100%;margin:0}
+  #map{position:absolute;top:0;right:0;bottom:0;left:var(--panel-w)}
+  #panel{
+    position:absolute;top:0;left:0;bottom:0;width:var(--panel-w);
+    background:#fff;border-right:1px solid #e5e7eb;
+    font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;
+    color:#111827;padding:14px;overflow:auto;
+    word-wrap:break-word; overflow-wrap:anywhere;
+  }
+  h1{font-size:18px;margin:4px 0 10px 0}
+  h2{font-size:15px;margin:14px 0 8px 0}
+  .row{margin:8px 0}
+  .muted{color:#6b7280;font-size:12px}
+  .btn{display:inline-block;padding:6px 10px;border-radius:8px;background:#111827;color:#fff;border:1px solid #111;cursor:pointer;font-size:12px}
+  .btn.secondary{background:#fff;color:#111;border:1px solid #e5e7eb}
+  .input, textarea{width:100%;padding:8px 10px;border:1px solid #e5e7eb;border-radius:8px;font-size:13px}
+  textarea{min-height:84px;resize:vertical}
+  details{border:1px solid #eef0f2;border-radius:8px;margin:8px 0; overflow:hidden;}
+  summary{list-style:none;cursor:pointer;padding:8px 10px;font-weight:700}
+  .opt{display:flex;align-items:flex-start;gap:8px;padding:4px 10px 4px 12px;font-size:13px}
+  .opt label{white-space:normal; line-height:1.3}
+  .stamp{position:absolute;bottom:12px;right:12px;background:#fff;border:1px solid #e5e7eb;padding:6px 10px;border-radius:6px;font-size:12px;box-shadow:0 2px 6px rgba(0,0,0,.12)}
+  .small{font-size:12px}
+  .error{color:#b91c1c; white-space:pre-line}
+  .toolbar{display:flex;gap:8px;margin:6px 0;align-items:center;flex-wrap:wrap}
+  .footer{margin-top:16px;padding-top:10px;border-top:1px solid #e5e7eb}
+  .pill{display:inline-block;padding:2px 6px;border:1px solid #e5e7eb;border-radius:999px;margin:2px;font-size:12px}
+  .range-row{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center}
+  .range-row input[type=range]{width:100%}
+  .popup{font-size:13px;line-height:1.35;max-width:320px}
+  .popup .label{color:#6b7280}
+  .popup a{word-break:break-word}
+</style>
+</head>
+<body>
+<div id="panel">
+  <h1 style="margin:0">Science Employer Postcode Searcher</h1>
+  
+
+  <h2>Multi‑Postcode Searcher</h2>
+  <div class="row small">Paste multiple UK postcodes (one per line or separated by commas). We’ll plot them, draw a radius, and show employers within range.</div>
+  <textarea id="pcInput" placeholder="SW1A 1AA
+S1 2HH
+M1 4AB"></textarea>
+
+  <div class="range-row row">
+    <input id="radiusMiles" type="range" min="1" max="100" step="1" value="25" />
+    <div><span class="small">Radius:</span> <b><span id="radiusLabel">25</span> miles</b></div>
+  </div>
+
+  <div class="toolbar">
+    <button id="searchBtn" class="btn">Search</button>
+    <button id="clearPC" class="btn secondary">Clear</button>
+    <span id="pcStatus" class="small muted"></span>
+  </div>
+
+  <h2>Filter by Science Field (within Radius)</h2>
+  <div class="toolbar">
+    <button id="expandAll" class="btn secondary">Expand</button>
+    <button id="collapseAll" class="btn secondary">Collapse</button>
+    <button id="clearAll" class="btn secondary">Clear</button>
+  </div>
+  <div id="filter"></div>
+
+  <div class="footer small">Based on the live file: <a id="csvLink" href="#" target="_blank" rel="noopener">Google Sheets CSV</a></div>
+  <div id="err" class="small error" style="display:none"></div>
+</div>
+
+<div id="map"></div>
+<div id="stamp" class="stamp">Last updated: — · <span id="visibleCount">0</span> shown</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+
+<script>
+
+function normaliseUrl(url) {
+    if (!url) return null;
+    url = url.trim();
+    if (url === "" || url.toLowerCase() === "n/a" || url === "-") return null;
+    if (url.startsWith("http://") || url.startsWith("https://")) return url;
+    return "https://" + url;
+}
+
+// -------------------------
+// Live Google Sheet (CSV)
+// -------------------------
+// User provided pubhtml URL (view); the map uses the CSV export endpoint:
+const CSV_BASE = "https://docs.google.com/spreadsheets/d/e/2PACX-1vRAbl-D6pnXSX394v7FEkYwjVEotvs6h9LgZZYdYWToWtox178GPwvswLfj4tYFhkd-5C4YslLxjWu7/pub?gid=0&single=true&output=csv";
+const CSV_URL  = CSV_BASE + "&cb=" + Date.now();
+document.getElementById("csvLink").href = CSV_BASE;
+
+// -------------------------
+// Map setup (UK background)
+// -------------------------
+const map = L.map("map", {preferCanvas:true}).setView([53.8, -1.5], 6);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: "© OpenStreetMap contributors"
+}).addTo(map);
+
+const clusters = L.markerClusterGroup({showCoverageOnHover:false}).addTo(map);
+const postcodeLayer = L.layerGroup().addTo(map);
+const radiusLayer   = L.layerGroup().addTo(map);
+const offsetLineLayer = L.layerGroup().addTo(map);
+
+const redIcon = new L.Icon({
+  iconUrl: "https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-red.png",
+  shadowUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
+  iconSize: [25,41],
+  iconAnchor: [12,41],
+  popupAnchor: [1,-34],
+  shadowSize: [41,41]
+});
+
+const MI_TO_METERS = 1609.344;
+
+let allEmployers = [];
+let scienceFieldSet = new Set();
+let searchCenters = [];
+
+// -------------------------
+// Helpers
+// -------------------------
+function pickField(row, fields, regexes){
+  for(const rx of regexes){
+    const re = new RegExp(rx, "i");
+    const key = fields.find(f => re.test(f));
+    if(key && row[key] !== undefined && String(row[key]).trim() !== "") return String(row[key]).trim();
+  }
+  return "";
+}
+
+function normaliseUrl(u){
+  const s = (u || "").trim();
+  if(!s) return "";
+  // Add https:// if the user gave a bare domain
+  if(/^https?:\/\//i.test(s)) return s;
+  if(/^[\w.-]+\.[a-z]{2,}/i.test(s)) return "https://" + s;
+  return s; // leave as-is
+}
+
+function buildFilter(){
+  const wrap = document.getElementById("filter");
+  wrap.innerHTML = "";
+
+  const det = document.createElement("details");
+  det.open = true;
+  const sum = document.createElement("summary");
+  sum.textContent = "Science Field";
+  det.appendChild(sum);
+
+  const fields = Array.from(scienceFieldSet).sort((a,b)=>a.localeCompare(b, "en-GB"));
+  fields.forEach(sf=>{
+    const div = document.createElement("div");
+    div.className = "opt";
+    const id = ("sf-" + sf).replace(/[^a-z0-9]+/gi,"-").toLowerCase();
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.id = id;
+    cb.value = sf;
+    cb.onchange = updateMap;
+    const lab = document.createElement("label");
+    lab.setAttribute("for", id);
+    lab.textContent = sf;
+    div.appendChild(cb);
+    div.appendChild(lab);
+    det.appendChild(div);
+  });
+
+  wrap.appendChild(det);
+
+  document.getElementById("expandAll").onclick = ()=> det.open = true;
+  document.getElementById("collapseAll").onclick = ()=> det.open = false;
+  document.getElementById("clearAll").onclick = ()=>{
+    document.querySelectorAll("#filter input[type=checkbox]").forEach(cb=>cb.checked=false);
+    updateMap();
+  };
+}
+
+function withinAnyRadius(lat, lon, miles){
+  if(searchCenters.length === 0) return true;
+  const max = miles * MI_TO_METERS;
+  const p = L.latLng(lat, lon);
+  return searchCenters.some(c => p.distanceTo(L.latLng(c.lat, c.lon)) <= max);
+}
+
+function updateMap(){
+  const checked = new Set(Array.from(document.querySelectorAll("#filter input[type=checkbox]:checked")).map(x=>x.value));
+  const miles = parseFloat(document.getElementById("radiusMiles").value) || 25;
+
+  clusters.clearLayers();
+  offsetLineLayer.clearLayers();
+
+  let visible = 0;
+
+  allEmployers.forEach(e=>{
+    const sfPass = (checked.size === 0 || checked.has(e.scienceField));
+    const radiusPass = withinAnyRadius(e.origLat, e.origLon, miles);
+
+    if(sfPass && radiusPass){
+      clusters.addLayer(e.marker);
+      // Only show offset lines for markers that are currently visible
+      if(e.offsetLine) offsetLineLayer.addLayer(e.offsetLine);
+      visible++;
+    }
+  });
+
+  document.getElementById("visibleCount").textContent = visible.toLocaleString();
+}
+
+// Spread out markers that share the same postcode coordinates, with a thin line back to the original point.
+function applySamePostcodeOffsets(items){
+  // Group by exact original coordinate (rounded to avoid floating noise)
+  const groups = new Map();
+  function key(lat,lon){
+    return lat.toFixed(6) + "," + lon.toFixed(6);
+  }
+  items.forEach(it=>{
+    const k = key(it.origLat, it.origLon);
+    if(!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(it);
+  });
+
+  // For each group with >1 marker, place them around a small ring
+  groups.forEach(group=>{
+    if(group.length <= 1) return;
+
+    const n = group.length;
+    const base = L.latLng(group[0].origLat, group[0].origLon);
+
+    // Ring radius grows gently with count (in metres)
+    const ringMeters = Math.min(55, 18 + 4*n);
+
+    for(let i=0;i<n;i++){
+      const angle = (2*Math.PI*i)/n;
+      const dx = ringMeters * Math.cos(angle);
+      const dy = ringMeters * Math.sin(angle);
+
+      // Convert metre offsets to lat/lon offsets
+      const dLat = (dy / 111320); // approx metres per degree latitude
+      const dLon = (dx / (40075000 * Math.cos(base.lat*Math.PI/180) / 360)); // metres per degree longitude
+
+      const newLat = base.lat + dLat;
+      const newLon = base.lng + dLon;
+
+      group[i].marker.setLatLng([newLat, newLon]);
+
+      // Line back to original postcode location
+      group[i].offsetLine = L.polyline([[newLat, newLon], [base.lat, base.lng]], {
+        weight: 1,
+        opacity: 0.7
+      });
+    }
+  });
+}
+
+// -------------------------
+// Load data
+// -------------------------
+fetch(CSV_URL)
+  .then(r=>r.text())
+  .then(t=>{
+    const parsed = Papa.parse(t, {header:true, skipEmptyLines:true});
+    const rows = parsed.data || [];
+    const fields = parsed.meta.fields || [];
+
+    // Robust keys
+    const employerKey = fields.find(f=>/^employer\s*name$/i.test(f)) || fields.find(f=>/employer/i.test(f)) || "Employer Name";
+    const websiteKey  = fields.find(f=>/^website$/i.test(f)) || fields.find(f=>/website|web\s*site|url/i.test(f)) || "Website";
+    const sfKey       = fields.find(f=>/^science\s*field$/i.test(f)) || fields.find(f=>/science\s*field/i.test(f)) || "Science Field";
+    const evidKey     = fields.find(f=>/evidence/i.test(f) && /url|link/i.test(f)) || fields.find(f=>/evidence/i.test(f)) || "Evidence of apprenticeship url";
+    const postKey     = fields.find(f=>/^postcode$/i.test(f)) || fields.find(f=>/post\s*code|postcode/i.test(f)) || "Postcode";
+    const latKey      = fields.find(f=>/latitude/i.test(f)) || fields.find(f=>/\blat\b/i.test(f)) || "Latitude";
+    const lonKey      = fields.find(f=>/longitude/i.test(f)) || fields.find(f=>/\blon\b|\blng\b|\blong\b/i.test(f)) || "Longitude";
+
+    allEmployers = [];
+    scienceFieldSet = new Set();
+
+    rows.forEach(r=>{
+      const origLat = parseFloat(r[latKey]);
+      const origLon = parseFloat(r[lonKey]);
+      if(!Number.isFinite(origLat) || !Number.isFinite(origLon)) return;
+
+      const employerName = String(r[employerKey] || "").trim() || "Employer";
+      const website = normaliseUrl(String(r[websiteKey] || "").trim());
+      const scienceField = String(r[sfKey] || "").trim() || "Unspecified";
+      const evidenceUrl = normaliseUrl(String(r[evidKey] || "").trim());
+      const postcode = String(r[postKey] || "").trim();
+
+      scienceFieldSet.add(scienceField);
+
+      const lines = [];
+      lines.push(`<div class="popup"><div><b>${escapeHtml(employerName)}</b></div>`);
+      if(scienceField) lines.push(`<div><span class="label">Science Field:</span> ${escapeHtml(scienceField)}</div>`);
+      if(postcode) lines.push(`<div><span class="label">Postcode:</span> ${escapeHtml(postcode)}</div>`);
+      if(website) lines.push(`<div><a href="${escapeAttr(website)}" target="_blank" rel="noopener">Website</a></div>`);
+      if(evidenceUrl) lines.push(`<div><a href="${escapeAttr(evidenceUrl)}" target="_blank" rel="noopener">Evidence of apprenticeship</a></div>`);
+      lines.push(`</div>`);
+
+      const popup = lines.join("");
+      const marker = L.marker([origLat, origLon]).bindPopup(popup);
+
+      allEmployers.push({
+        origLat, origLon,
+        employerName,
+        postcode,
+        scienceField,
+        website,
+        evidenceUrl,
+        marker,
+        offsetLine: null
+      });
+    });
+
+    // Offset any that share the exact same postcode coordinates
+    applySamePostcodeOffsets(allEmployers);
+
+    buildFilter();
+    updateMap();
+
+    // Stamp
+    const d = new Date();
+    const stamp = d.toLocaleString("en-GB", {year:"numeric", month:"short", day:"2-digit", hour:"2-digit", minute:"2-digit"});
+    document.getElementById("stamp").firstChild.textContent = "Last updated: " + stamp + " · ";
+  })
+  .catch(err=>{
+    document.getElementById("err").style.display="block";
+    document.getElementById("err").textContent = String(err);
+  });
+
+// Basic HTML escaping to keep popups safe
+function escapeHtml(str){
+  return String(str).replace(/[&<>"']/g, s=>({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[s]));
+}
+function escapeAttr(str){
+  return escapeHtml(str).replace(/`/g,"&#96;");
+}
+
+// -------------------------
+// Postcode search
+// -------------------------
+async function geocodePostcode(pc){
+  const r = await fetch("https://api.postcodes.io/postcodes/" + encodeURIComponent(pc));
+  const j = await r.json();
+  if(j && j.status === 200) return [j.result.latitude, j.result.longitude];
+  throw new Error("Not found");
+}
+
+async function runPostcodeSearch(){
+  const raw = (document.getElementById("pcInput").value || "").trim();
+  postcodeLayer.clearLayers();
+  radiusLayer.clearLayers();
+  searchCenters = [];
+
+  if(!raw){
+    document.getElementById("pcStatus").textContent = "";
+    updateMap();
+    return;
+  }
+
+  const miles = parseFloat(document.getElementById("radiusMiles").value) || 25;
+  const tokens = raw.split(/[\n,;]+/).map(s=>s.trim()).filter(Boolean);
+
+  const bounds = L.latLngBounds([]);
+  let ok = 0, fail = 0;
+
+  for(const t of tokens){
+    try{
+      const [lat, lon] = await geocodePostcode(t);
+      const pm = L.marker([lat, lon], {icon:redIcon}).bindTooltip(t);
+      postcodeLayer.addLayer(pm);
+
+      const circle = L.circle([lat, lon], {radius:miles*MI_TO_METERS, color:"#dc2626", weight:2, fillOpacity:0.08});
+      radiusLayer.addLayer(circle);
+
+      bounds.extend([lat, lon]);
+      searchCenters.push({lat, lon});
+      ok++;
+    }catch(e){
+      fail++;
+    }
+  }
+
+  if(bounds.isValid()) map.fitBounds(bounds.pad(0.2));
+  document.getElementById("pcStatus").innerHTML = `<span class='pill'>${ok} postcode(s)</span>${fail ? ` <span class='pill'>${fail} failed</span>` : ""}`;
+  updateMap();
+}
+
+document.getElementById("radiusMiles").oninput = e => document.getElementById("radiusLabel").textContent = e.target.value;
+document.getElementById("radiusMiles").onchange = runPostcodeSearch;
+document.getElementById("searchBtn").onclick = runPostcodeSearch;
+document.getElementById("clearPC").onclick = ()=>{
+  postcodeLayer.clearLayers();
+  radiusLayer.clearLayers();
+  searchCenters = [];
+  document.getElementById("pcStatus").textContent = "";
+  document.getElementById("pcInput").value = "";
+  updateMap();
+};
+</script>
+</body>
+</html>
